@@ -11,7 +11,11 @@ A website for following every local government, ward and polling unit in Ogun St
 
 ## How reports work
 
-Reports are kept in the browser of the person who made them. They can be sent as a link or a CSV file, and whoever opens it can add them to their own screen. The newest report for a unit wins.
+With the team form switched on, the picture shows only reports the shared list accepted with the correct PIN. A report that is not accepted stays on the sender's own device, marked as such.
+
+Each election counts its own day and the day after. Before that, only today's reports show, as tests, and they clear by themselves at midnight.
+
+Without the team form, reports are kept in the browser of the person who made them and can be sent as a link or a CSV file.
 
 To show the same reports to everyone, set up the team form with `shared-reports-script.txt` in Google Apps Script, then paste the web app address into `live` in `config.js`. Everything sent with the form's correct PIN, except the PIN itself, can be read by anyone who opens the website.
 

@@ -54,21 +54,40 @@ const STATE = { a: 0, b: N, reg: sumReg(0, N), name: 'Ogun State' };
 const nowMin = () => Math.floor(Date.now() / 60000);
 const lagosDate = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' }).format(new Date());
 const clock = m => new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', hour: 'numeric', minute: '2-digit', day: 'numeric', month: 'short' }).format(new Date(m * 60000));
-let day = DAYS.find(d => d.date >= lagosDate()) || DAYS[1];
+/* An election counts its own day and the day after, for late counting. Before it, only today's reports show, as tests. */
+const daysOff = d => Math.round((Date.parse(d.date) - Date.parse(lagosDate())) / 864e5);
+const open = d => daysOff(d) <= 0 && daysOff(d) >= -1;
+let day = DAYS.find(d => daysOff(d) >= -1) || DAYS[1];
+const testing = () => daysOff(day) > 0 && !DAYS.some(open);
+/* The reports that belong to an election now, in minutes, or null. Anything else is cleared by itself. */
+function span(d) {
+  const from = x => Math.floor(Date.parse(x + 'T00:00:00+01:00') / 60000);
+  if (daysOff(d) > 0) return DAYS.some(open) ? null : [from(lagosDate()), from(lagosDate()) + 1440];
+  return [from(d.date), from(d.date) + 2880];
+}
+const inSpan = (d, t) => { const p = span(d); return !!p && t >= p[0] && t < p[1]; };
+const canMark = () => inSpan(day, nowMin());
 let R = {};                       // made or added on this device: code -> { s, t, n }
 let TEAM = {}, form = '', heard = 0, deaf = false;   // from the shared form, never stored here
 const LIVE = /^(https:\/\/script\.google\.com\/.+|http:\/\/localhost:\d+)\/exec$/.test((CFG.live || '').trim()) ? CFG.live.trim() : '';
-const seen = c => { const a = R[c], b = TEAM[c]; return a && b ? (a.t > b.t ? a : b) : a || b; };
-const known = () => [...new Set([...Object.keys(R), ...Object.keys(TEAM)])];
+/* With the team form on, the picture shows only what the shared list accepted. Reports on this device wait apart. */
+const seen = c => LIVE ? TEAM[c] : R[c];
+const known = () => Object.keys(LIVE ? TEAM : R);
+const mine = c => { const a = R[c], b = TEAM[c]; return a && b ? (a.t > b.t ? a : b) : a || b; };
 const S = new Uint8Array(N);      // status shown now
 const key = d => 'ogun-watch:' + d.id;
 let saveOK = true;
 const valid = r => r && Number.isInteger(r.s) && r.s >= 1 && r.s < ST.length && Number.isFinite(r.t);
 function read(d) {
-  const out = {};
+  const out = {}; let gone = 0;
   try {
     const raw = JSON.parse(localStorage.getItem(key(d)) || '{}');
-    for (const c in raw) if (byCode.has(c) && valid(raw[c])) out[c] = { s: raw[c].s, t: raw[c].t, n: String(raw[c].n || '').slice(0, 140) };
+    for (const c in raw) {
+      if (!byCode.has(c) || !valid(raw[c]) || !inSpan(d, raw[c].t)) { gone++; continue; }
+      out[c] = { s: raw[c].s, t: raw[c].t, n: String(raw[c].n || '').slice(0, 140) };
+      if (Number.isFinite(raw[c].o)) out[c].o = raw[c].o;
+    }
+    if (gone) localStorage.setItem(key(d), JSON.stringify(out));
   } catch (e) { saveOK = false; }
   return out;
 }
@@ -78,7 +97,7 @@ function save() {
 }
 function paint() { if (practice) return; S.fill(0); for (const c of known()) S[byCode.get(c).i] = seen(c).s; }
 function mark(u, s, note) {
-  const c = code(u), old = R[c], was = seen(c);
+  const c = code(u), old = R[c], was = mine(c);
   if (s === 0) delete R[c]; else R[c] = { s, t: nowMin(), n: (note ?? was?.n ?? '').trim().slice(0, 140) };
   save(); paint(); render();
   return old;
@@ -86,7 +105,7 @@ function mark(u, s, note) {
 function merge(rows) {            // newest report wins
   let added = 0; const max = nowMin() + 10;
   for (const [c, r] of rows) {
-    if (!byCode.has(c) || !valid(r) || r.t > max) continue;
+    if (!byCode.has(c) || !valid(r) || r.t > max || !inSpan(day, r.t)) continue;
     if (!R[c] || r.t > R[c].t) { R[c] = { s: r.s, t: r.t, n: String(r.n || '').slice(0, 140) }; added++; }
   }
   if (added) { save(); paint(); render(); }
@@ -217,21 +236,21 @@ function facts(p) {
     el('div', {}, el('dt', {}, '2023 turnout'), el('dd', {}, r ? (a / r * 100).toFixed(1) + '%' : 'Not known')));
 }
 function sharing(p) {
-  if (practice) return null;
+  if (practice || LIVE && !known().length) return null;
   const n = known().filter(c => { const i = byCode.get(c).i; return i >= p.a && i < p.b; }).length;
   return [
-    el('h3', {}, 'Share reports'),
-    el('p', {}, LIVE ? 'Reports sent with the team form show on everyone’s screen. You can also send what is on your screen to someone else.' : 'Reports stay on this device until you send them. Anyone who opens your link can add them to their own screen.'),
+    el('h3', {}, LIVE ? 'Keep a copy' : 'Share reports'),
+    el('p', {}, LIVE ? 'Save the team’s reports as a spreadsheet file.' : 'Reports stay on this device until you send them. Anyone who opens your link can add them to their own screen.'),
     el('div', { class: 'acts' },
-      n > 0 && el('button', { type: 'button', class: 'btn go', onclick: () => share(p) }, `Send ${many(n, 'report')}`),
+      !LIVE && n > 0 && el('button', { type: 'button', class: 'btn go', onclick: () => share(p) }, `Send ${many(n, 'report')}`),
       n > 0 && el('button', { type: 'button', class: 'btn', onclick: () => saveFile(p) }, 'Save as a file'),
-      el('button', { type: 'button', class: 'btn', onclick: openFile }, 'Add from a file'))
+      !LIVE && el('button', { type: 'button', class: 'btn', onclick: openFile }, 'Add from a file'))
   ];
 }
 const SOURCES = () => el('p', { class: 'fine' }, 'This is an independent monitoring tool, not an INEC website, and reports here are not official results. Unit names, registered voters and turnout are from INEC’s 2023 records, as collected by volunteers. Election dates are from INEC’s revised timetable of February 2026.');
 
 function unitPanel(u) {
-  const w = W[u.w], r = practice ? (S[u.i] ? { s: S[u.i], n: '' } : null) : seen(code(u));
+  const w = W[u.w], r = practice ? (S[u.i] ? { s: S[u.i], n: '' } : null) : mine(code(u));
   const next = () => { for (let k = 1; k <= w.b - w.a; k++) { const v = w.a + (u.i - w.a + k) % (w.b - w.a); if (!S[v] && v !== u.i) return v; } return null; };
   const nx = next();
   return [
@@ -242,15 +261,15 @@ function unitPanel(u) {
       el('div', {}, el('dt', {}, '2023 turnout'), el('dd', {}, u.acc < 0 || !u.reg ? 'Not known' : (u.acc / u.reg * 100).toFixed(1) + '%'))),
     u.cancelled && el('p', { class: 'note' }, 'In 2023 the form uploaded for this unit said voting was not held or was cancelled. Check on it early.'),
     el('h3', {}, 'What is happening here?'),
-    practice ? el('p', {}, 'Practice says: ', el('b', {}, ST[S[u.i]].n), '. End the practice run to make a real report.') : [
+    !practice && !canMark() ? el('p', {}, daysOff(day) > 0 ? 'Reports for this election open after the other one is finished.' : 'This election is over, so no new reports can be added.') : practice ? el('p', {}, 'Practice says: ', el('b', {}, ST[S[u.i]].n), '. End the practice run to make a real report.') : [
       el('div', { class: 'mark' }, [1, 2, 3, 4, 5, 6].map(s => el('button', { type: 'button', 'data-k': 'm' + s, 'aria-pressed': String(r?.s === s), onclick: () => {
         const c = code(u), old = R[c] && { ...R[c] }; mark(u, s, $('#note')?.value);
-        toast(`Saved: ${ST[s].n}`, 'Undo', () => { if (old) R[c] = old; else delete R[c]; save(); paint(); render(); });
+        toast(LIVE ? 'Now send it to the team' : `Saved: ${ST[s].n}`, 'Undo', () => { if (old) R[c] = old; else delete R[c]; save(); paint(); render(); });
       } }, dot(s), ST[s].n))),
       r && el('p', { class: 'fine' }, `Reported ${clock(r.t)}`),
       LIVE && r && el('div', { id: 'send' }, sendBox(u, r)),
       el('label', { for: 'note', style: 'display:block;margin-top:16px;font-weight:600' }, 'Note'),
-      el('textarea', { id: 'note', maxlength: 140, 'data-k': 'note', placeholder: 'For example: BVAS stopped at 10:20, waiting for a replacement', oninput: e => { const c = code(u), v = seen(c); if (!v) return; R[c] = { s: v.s, t: nowMin(), n: e.target.value.trim().slice(0, 140) }; save(); if (LIVE) $('#send').replaceChildren(sendBox(u, R[c])); } }, r?.n || ''),
+      el('textarea', { id: 'note', maxlength: 140, 'data-k': 'note', placeholder: 'For example: BVAS stopped at 10:20, waiting for a replacement', oninput: e => { const c = code(u), v = mine(c); if (!v) return; R[c] = { s: v.s, t: nowMin(), n: e.target.value.trim().slice(0, 140) }; save(); if (LIVE) $('#send').replaceChildren(sendBox(u, R[c])); } }, r?.n || ''),
       el('p', { class: 'fine' }, r ? 'Leave out people’s names and phone numbers. Notes travel with shared reports.' : 'The note is saved when you choose what is happening above. Leave out people’s names and phone numbers.'),
       R[code(u)] && el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: () => { const c = code(u), old = R[c]; mark(u, 0); toast('Report removed', 'Undo', () => { R[c] = old; save(); paint(); render(); }); } }, LIVE ? 'Remove from this device' : 'Remove this report'))
     ],
@@ -269,17 +288,27 @@ function formLink(u, r) {
     return url.href;
   } catch (e) { return null; }
 }
+const waited = r => r.o && heard && heard / 60000 - r.o >= 3;
 function sendBox(u, r) {
-  const c = code(u), a = R[c], b = TEAM[c], href = formLink(u, r);
-  if (!a || b && (b.t >= a.t || b.s === a.s && b.n === a.n)) return el('p', { class: 'fine' }, 'Everyone can see this report.');
-  return el('div', { class: 'note' }, el('p', {}, 'Only this device has this report. Send it so everyone sees it.'),
-    href ? el('div', { class: 'acts' }, el('a', { class: 'btn go', href, target: '_blank', rel: 'noopener' }, 'Send to everyone')) : el('p', {}, 'The team form is not reachable yet.'));
+  const c = code(u), a = R[c], href = formLink(u, r);
+  if (!a) return el('p', { class: 'fine' }, 'The team has this report. Everyone can see it.');
+  const say = waited(a) ? 'This report was not accepted. Either the PIN was wrong or the form was not submitted. Only you can see it.'
+    : a.o ? 'Checking that the team received it. This takes about two minutes.' : 'Not sent yet. Only you can see this report.';
+  return el('div', { class: 'note' }, el('p', {}, say),
+    href ? el('div', { class: 'acts' }, el('a', { class: 'btn go', href, target: '_blank', rel: 'noopener', onclick: () => { if (R[c]) { R[c].o = nowMin(); save(); setTimeout(() => render(true), 500); } } }, a.o ? 'Send it again' : 'Send to everyone')) : el('p', {}, 'The team form is not reachable yet.'));
+}
+/* Reports on this device that the shared list has not accepted. */
+function waiting() {
+  const list = LIVE && !practice ? Object.keys(R) : []; if (!list.length) return null;
+  return [el('h3', {}, 'Not accepted yet, only on this device'),
+    el('ul', { class: 'rows' }, list.slice(0, 20).map(c => { const u = byCode.get(c), v = R[c]; return el('li', {}, el('button', { type: 'button', onclick: () => go({ u: u.i }) }, el('span', { class: 'n' }, u.name, el('br'), el('small', {}, short(v.s))), el('small', { class: 'r' }, waited(v) ? 'Not accepted' : v.o ? 'Checking' : 'Not sent'))); })),
+    el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: () => { const old = R; R = {}; save(); paint(); render(); toast('Removed from this device', 'Undo', () => { R = old; save(); paint(); render(); }); } }, 'Remove them'))];
 }
 function liveLine() {
   if (!LIVE && CFG.live) return el('p', { class: 'note' }, 'The web app address in config.js is not right. It must start with https://script.google.com/ and end with /exec');
   if (!LIVE || practice) return null;
   const when = heard ? new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', hour: 'numeric', minute: '2-digit' }).format(heard) : '';
-  return el('p', { class: 'fine', role: 'status' }, deaf ? `Shared reports cannot be reached. ${when ? 'Last read at ' + when + '.' : ''} Trying again.` : !heard ? 'Reading shared reports.' : `Shared reports last read at ${when}.` + (testing() ? ' It is not election day yet, so you are seeing today’s test reports.' : ''));
+  return el('p', { class: 'fine', role: 'status' }, deaf ? `Shared reports cannot be reached. ${when ? 'Last read at ' + when + '.' : ''} Trying again.` : !heard ? 'Reading shared reports.' : `Shared reports last read at ${when}.` + (testing() ? ' These are today’s test reports. They clear by themselves at midnight.' : ''));
 }
 function render(tick) {
   const P = $('#panel'), act = document.activeElement;
@@ -295,8 +324,8 @@ function render(tick) {
     kids = [overview(l, l.name, [l.alias && 'Also called ' + l.alias + '.', l.zone + ' senatorial district'].filter(Boolean).join(' ')), facts(l), attention(l), groupRows(l.wards, 'w'), sharing(l)];
   } else {
     kids = [overview(STATE, 'Ogun State', `${L.length} local governments, ${W.length} wards`),
-      !practice && !known().length && el('div', { class: 'note' }, el('p', {}, 'Open any polling unit and tap what is happening there. To see how election day will look, start a practice run.'), el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: startPractice }, 'Start a practice run'))),
-      facts(STATE), groupRows(L, 'l'), attention(STATE), sharing(STATE),
+      !practice && !known().length && !(LIVE && Object.keys(R).length) && el('div', { class: 'note' }, el('p', {}, 'Open any polling unit and tap what is happening there. To see how election day will look, start a practice run.'), el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: startPractice }, 'Start a practice run'))),
+      waiting(), facts(STATE), groupRows(L, 'l'), attention(STATE), sharing(STATE),
       !practice && known().length > 0 && el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: startPractice }, 'Start a practice run')), SOURCES()];
   }
   P.replaceChildren(...[kids].flat(9).filter(x => x != null && x !== false));
@@ -561,7 +590,8 @@ $('#day').append(...DAYS.map(d => el('option', { value: d.id, selected: d === da
 function setDay(d) { day = d; $('#day').value = d.id; R = read(d); TEAM = {}; heard = 0; count(); paint(); render(); listen(); }
 $('#day').onchange = e => setDay(DAYS.find(d => d.id === e.target.value));
 function count() { const n = Math.round((Date.parse(day.date) - Date.parse(lagosDate())) / 864e5); $('#count').textContent = n > 1 ? `${n} days to go` : n === 1 ? 'Tomorrow' : n === 0 ? 'Today' : n === -1 ? 'Yesterday' : `${-n} days ago`; }
-setInterval(count, 60000);
+let today = lagosDate();
+setInterval(() => { count(); if (today !== lagosDate()) { today = lagosDate(); setDay(day); } }, 30000);
 let tt;
 function toast(msg, act, fn) {
   const T = $('#toast'); T.replaceChildren(el('span', {}, msg), act ? el('button', { type: 'button', onclick: () => { T.hidden = true; fn(); } }, act) : '');
@@ -615,6 +645,7 @@ async function share(p) {
 }
 async function openLink() {
   const s = location.hash.slice(3); history.replaceState(null, '', '#/');
+  if (LIVE) return toast('Reports now come only through the team form, so this link was not added.');
   try {
     const got = await unpack(s);
     ask(`Add ${many(got.rows.length, 'report')}?`, [`Someone shared these for ${got.day.n}. If you already have a newer report for a unit, yours is kept.`, 'Only add reports from people you trust. They have not been checked.'], ['Add them', () => { if (practice) endPractice(); if (day !== got.day) setDay(got.day); const n = merge(got.rows); toast(n ? `${many(n, 'report')} added` : 'You already have these reports'); }, true], ['Do not add', null]);
@@ -661,10 +692,10 @@ function openFile() {
   f.click();
 }
 /* The team form's reports. Before election day it reads today's, so the team can test. */
-const testing = () => day.date > lagosDate();
 let asked = 0;
 async function listen() {
   if (!LIVE) return;
+  if (!span(day)) { asked++; TEAM = {}; heard = Date.now(); deaf = false; paint(); return render(true); }
   const me = ++asked, d = testing() ? lagosDate() : day.date;
   try {
     const r = await fetch(`${LIVE}?day=${d}`, { signal: AbortSignal.timeout(25000) }); if (!r.ok) throw new Error(r.status);
@@ -673,6 +704,8 @@ async function listen() {
     const got = {}, max = nowMin() + 10;
     for (const [c, s, t, n] of j.rows) { const v = { s, t, n: String(n || '').slice(0, 140) }; if (byCode.has(c) && valid(v) && t <= max) got[c] = v; }
     const fresh = Object.keys(got).filter(c => !TEAM[c] || TEAM[c].t < got[c].t).length, first = !heard;
+    let done = 0; for (const c in R) if (got[c] && got[c].t >= R[c].t) { delete R[c]; done++; }
+    if (done) save();
     TEAM = got; form = String(j.form || ''); heard = Date.now(); deaf = false;
     if (fresh && !first && !practice) toast(`${many(fresh, 'new report')} from the team`);
   } catch (e) { if (me !== asked) return; deaf = true; }
