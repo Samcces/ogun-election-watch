@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en-NG">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ogun Election Watch</title>
+<meta name="description" content="Follow every local government, ward and polling unit in Ogun State on election day.">
+<meta name="theme-color" content="#161c52">
+<meta property="og:title" content="Ogun Election Watch">
+<meta property="og:description" content="20 local governments, 236 wards and 5,042 polling units, flowing on one screen.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preload" href="font.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#/" aria-label="Ogun Election Watch, whole state">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><use href="#mark"/></svg>
+    <span>Ogun Election Watch</span>
+  </a>
+  <label class="day"><span class="vh">Election day</span><select id="day"></select></label>
+  <p id="count"></p>
+  <div class="search">
+    <label class="vh" for="q">Find a local government, ward or polling unit</label>
+    <input id="q" type="search" placeholder="Find a ward or polling unit" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits">
+    <ul id="hits" role="listbox" hidden></ul>
+  </div>
+</header>
+<div id="practice" class="practice" hidden><b>Practice run.</b> <span>These reports are made up. The clock says <output id="pclock"></output>.</span> <button id="pstop" type="button">End practice</button></div>
+<main>
+  <section id="stage" aria-label="Moving picture of polling units">
+    <canvas id="c" role="img" aria-label="Every polling unit in the chosen area, drawn as a moving dot"></canvas>
+    <nav id="crumbs" aria-label="Where you are"></nav>
+    <div id="tip" hidden></div>
+    <div class="tools">
+      <div class="seg" role="group" aria-label="View">
+        <button type="button" data-view="flow" aria-pressed="true">Flow</button><button type="button" data-view="map" aria-pressed="false">Map</button>
+      </div>
+      <button type="button" id="pause">Pause</button>
+      <button type="button" id="tour">Tour the state</button>
+    </div>
+    <p id="maphint" hidden>Dots are gathered inside their ward. They do not mark the exact spot of a unit.</p>
+  </section>
+  <section id="panel" aria-live="off"></section>
+</main>
+<div id="toast" role="status" hidden></div>
+<dialog id="dlg"></dialog>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mark" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#eef0fb"/><g fill="none" stroke="#232c7a" stroke-width="2.6" stroke-linecap="round"><path d="M4 16C10 16 11 7 18 7h10"/><path d="M4 16h24"/><path d="M4 16c6 0 7 9 14 9h10"/></g><circle cx="21" cy="7" r="3" fill="#12804f"/><circle cx="14" cy="16" r="3" fill="#232c7a"/><circle cx="24" cy="25" r="3" fill="#d12f2f"/></symbol></svg>
+<script src="data.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

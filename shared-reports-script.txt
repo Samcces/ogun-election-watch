@@ -1,0 +1,110 @@
+/*
+  Ogun Election Watch: shared reports.
+
+  1. Run "setUp" once. It makes the Google Form and the Google Sheet in your Google Drive.
+  2. Deploy this script as a web app, so the website can read the reports.
+
+  The website only ever receives: unit code, status, time and note.
+  The Sheet itself, and the team PIN, stay private to you.
+*/
+
+var STATUSES = [
+  'Voting is going well',
+  'Not opened yet',
+  'BVAS or materials problem',
+  'Trouble at the unit',
+  'Voting closed, counting',
+  'Result sheet pasted'
+];
+var Q_PIN = 'Team PIN', Q_UNIT = 'Unit code', Q_STATUS = 'Status', Q_NOTE = 'Note';
+
+function setUp() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('sheet')) { showLinks(); return; }
+
+  var pin = String(Math.floor(100000 + Math.random() * 900000));
+  var form = FormApp.create('Ogun Election Watch: send a report');
+  form.setDescription('Send what is happening at a polling unit now. Your report appears on the website after a minute or two. Do not write people\u2019s names or phone numbers. Everyone can read the note.');
+  form.setConfirmationMessage('Thank you. The report has been sent. If things change, send another one.');
+  form.setShowLinkToRespondAgain(true);
+
+  var pinItem = form.addTextItem().setTitle(Q_PIN).setHelpText('The number your coordinator gave you.').setRequired(true);
+  var unit = form.addTextItem().setTitle(Q_UNIT).setHelpText('For example 27/15/02/010. The website fills this in for you.').setRequired(true);
+  unit.setValidation(FormApp.createTextValidation()
+    .setHelpText('Write the code like this: 27/15/02/010')
+    .requireTextMatchesPattern('^27/[0-9]{2}/[0-9]{2}/[0-9]{3}$').build());
+  var status = form.addMultipleChoiceItem().setTitle(Q_STATUS).setChoiceValues(STATUSES).setRequired(true);
+  var note = form.addTextItem().setTitle(Q_NOTE).setHelpText('Short. For example: BVAS stopped at 10:20');
+
+  var ss = SpreadsheetApp.create('Ogun Election Watch: reports');
+  ss.setSpreadsheetTimeZone('Africa/Lagos');
+  form.setDestination(FormApp.DestinationType.SPREADSHEET, ss.getId());
+  if (form.setPublished) form.setPublished(true);
+
+  // An example answer gives the link that the website fills in for each polling unit.
+  var link = form.createResponse()
+    .withItemResponse(unit.createResponse('27/01/01/001'))
+    .withItemResponse(status.createResponse(STATUSES[0]))
+    .withItemResponse(note.createResponse('NOTE'))
+    .toPrefilledUrl();
+
+  props.setProperties({ sheet: ss.getId(), form: form.getId(), link: link, pin: pin });
+  showLinks();
+}
+
+function showLinks() {
+  var p = PropertiesService.getScriptProperties().getProperties();
+  Logger.log('Team PIN: ' + p.pin);
+  Logger.log('Form for your team: ' + FormApp.openById(p.form).getPublishedUrl());
+  Logger.log('Sheet with all reports: https://docs.google.com/spreadsheets/d/' + p.sheet + '/edit');
+}
+
+// Run this if the PIN gets out. Reports sent with the old PIN disappear from the website.
+function changePin() {
+  PropertiesService.getScriptProperties().setProperty('pin', String(Math.floor(100000 + Math.random() * 900000)));
+  showLinks();
+}
+
+function doGet(e) {
+  var day = String((e && e.parameter && e.parameter.day) || '');
+  if (!/^20\d\d-\d\d-\d\d$/.test(day)) return json(JSON.stringify({ error: 'day' }));
+  var p = PropertiesService.getScriptProperties().getProperties();
+  if (!p.sheet) return json(JSON.stringify({ error: 'setup' }));
+  var cache = CacheService.getScriptCache(), key = day + p.pin, hit = fromCache(cache, key);
+  if (hit) return json(hit);
+  var out = JSON.stringify({ form: p.link, rows: reports(p, day) });
+  toCache(cache, key, out);
+  return json(out);
+}
+
+function reports(p, day) {
+  var from = new Date(day + 'T00:00:00+01:00').getTime(), to = from + 48 * 3600 * 1000, newest = {};
+  SpreadsheetApp.openById(p.sheet).getSheets().forEach(function (sheet) {
+    if (sheet.getLastRow() < 2) return;
+    var rows = sheet.getDataRange().getValues(), head = rows.shift().map(String);
+    var cp = head.indexOf(Q_PIN), cu = head.indexOf(Q_UNIT), cs = head.indexOf(Q_STATUS), cn = head.indexOf(Q_NOTE);
+    if (cp < 0 || cu < 0 || cs < 0) return;
+    rows.forEach(function (r) {
+      var t = r[0] instanceof Date ? r[0].getTime() : NaN, s = STATUSES.indexOf(String(r[cs])) + 1, c = String(r[cu]).trim();
+      if (!(t >= from && t < to) || !s || String(r[cp]).trim() !== p.pin || !/^27\/\d\d\/\d\d\/\d{3}$/.test(c)) return;
+      if (!newest[c] || newest[c][2] <= t) newest[c] = [c, s, t, String(cn < 0 ? '' : r[cn]).slice(0, 140)];
+    });
+  });
+  return Object.keys(newest).map(function (c) { var r = newest[c]; return [r[0], r[1], Math.floor(r[2] / 60000), r[3]]; });
+}
+
+function json(text) { return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.JSON); }
+
+// A short memory, so many open websites do not slow the Sheet down.
+function toCache(cache, key, text) {
+  var parts = {}, n = Math.ceil(text.length / 30000);
+  for (var i = 0; i < n; i++) parts[key + '.' + i] = text.substr(i * 30000, 30000);
+  parts[key] = String(n);
+  try { cache.putAll(parts, 30); } catch (err) { /* too big to remember: read the Sheet each time */ }
+}
+function fromCache(cache, key) {
+  var n = Number(cache.get(key)), out = '';
+  if (!n) return null;
+  for (var i = 0; i < n; i++) { var part = cache.get(key + '.' + i); if (part === null) return null; out += part; }
+  return out;
+}
