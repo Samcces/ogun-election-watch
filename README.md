@@ -17,7 +17,7 @@ Each election counts its own day and the day after. Before that, only today's re
 
 Without the team form, reports are kept in the browser of the person who made them and can be sent as a link or a CSV file.
 
-To show the same reports to everyone, set up the team form with `shared-reports-script.txt` in Google Apps Script, then paste the web app address into `live` in `config.js`. Everything sent with the form's correct PIN, except the PIN itself, can be read by anyone who opens the website.
+To show the same reports to everyone within seconds, install the `Ogun Election Watch Live` plugin on a WordPress site, save the team PIN in its settings, and put that site's address into `server` in `config.js`. Screens read small files from it, about every five seconds. `live` is the spare: a Google Apps Script web app made with `shared-reports-script.txt`. Everything sent with the correct PIN, except the PIN itself, can be read by anyone who opens the website.
 
 ## Where the data comes from
 

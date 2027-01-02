@@ -99,3 +99,8 @@ dialog h2{font-size:20px;line-height:1.2;margin-bottom:8px}
 @media(prefers-reduced-motion:no-preference){.rows button,.mark button,.tools button{transition:background .15s}}
 dialog p+p{margin-top:8px}
 #panel{scroll-margin-top:0}
+.link{background:none;border:0;padding:0;text-decoration:underline;color:#2b38a3}
+.note label{display:block;margin-top:8px;font-weight:600}
+.note input{width:100%;max-width:220px;min-height:46px;font-size:18px;border:1.5px solid var(--ink);border-radius:9px;padding:8px 12px;background:#fff;margin-top:4px}
+/* On phones the message sits at the top, clear of the Send button. */
+@media (max-width: 860px) { #toast { top: calc(12px + env(safe-area-inset-top)); bottom: auto; } }

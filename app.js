@@ -68,12 +68,16 @@ function span(d) {
 const inSpan = (d, t) => { const p = span(d); return !!p && t >= p[0] && t < p[1]; };
 const canMark = () => inSpan(day, nowMin());
 let R = {};                       // made or added on this device: code -> { s, t, n }
-let TEAM = {}, form = '', heard = 0, deaf = false;   // from the shared form, never stored here
+let TEAM = {}, form = '', heard = 0, deaf = false;   // what the team has accepted, never stored here
+/* Two sources: our own server answers within seconds, and the Google form stays as the spare. */
+let fast = {}, slow = {}, fastOK = false, slowOK = false, slowTried = false, seq = -1;
 const LIVE = /^(https:\/\/script\.google\.com\/.+|http:\/\/localhost:\d+)\/exec$/.test((CFG.live || '').trim()) ? CFG.live.trim() : '';
 /* With the team form on, the picture shows only what the shared list accepted. Reports on this device wait apart. */
-const seen = c => LIVE ? TEAM[c] : R[c];
-const known = () => Object.keys(LIVE ? TEAM : R);
-const mine = c => { const a = R[c], b = TEAM[c]; return a && b ? (a.t > b.t ? a : b) : a || b; };
+const FAST = /^(https:\/\/[a-z0-9.-]+|http:\/\/localhost:\d+)$/i.test((CFG.server || '').trim()) ? CFG.server.trim() : '';
+const TEAMED = !!(LIVE || FAST);
+const seen = c => TEAMED ? TEAM[c] : R[c];
+const known = () => Object.keys(TEAMED ? TEAM : R);
+const mine = c => { const a = R[c], b = TEAM[c]; return a && b ? (a.t >= b.t ? a : b) : a || b; };
 const S = new Uint8Array(N);      // status shown now
 const key = d => 'ogun-watch:' + d.id;
 let saveOK = true;
@@ -86,6 +90,7 @@ function read(d) {
       if (!byCode.has(c) || !valid(raw[c]) || !inSpan(d, raw[c].t)) { gone++; continue; }
       out[c] = { s: raw[c].s, t: raw[c].t, n: String(raw[c].n || '').slice(0, 140) };
       if (Number.isFinite(raw[c].o)) out[c].o = raw[c].o;
+      if (typeof raw[c].k === 'string') { out[c].k = raw[c].k; out[c].q = !!raw[c].q; }
     }
     if (gone) localStorage.setItem(key(d), JSON.stringify(out));
   } catch (e) { saveOK = false; }
@@ -95,7 +100,7 @@ function save() {
   try { localStorage.setItem(key(day), JSON.stringify(R)); saveOK = true; }
   catch (e) { saveOK = false; toast('This browser could not save the report. Save a file before you close the page.'); }
 }
-function paint() { if (practice) return; S.fill(0); for (const c of known()) S[byCode.get(c).i] = seen(c).s; }
+function paint() { if (practice) return; tallies.clear(); S.fill(0); for (const c of known()) S[byCode.get(c).i] = seen(c).s; }
 function mark(u, s, note) {
   const c = code(u), old = R[c], was = mine(c);
   if (s === 0) delete R[c]; else R[c] = { s, t: nowMin(), n: (note ?? was?.n ?? '').trim().slice(0, 140) };
@@ -111,7 +116,12 @@ function merge(rows) {            // newest report wins
   if (added) { save(); paint(); render(); }
   return added;
 }
-const tally = (a, b) => { const t = new Array(ST.length).fill(0); for (let i = a; i < b; i++) t[S[i]]++; return t; };
+const tallies = new Map();       // counted once after each change, then reused by every frame
+const tally = (a, b) => {
+  const k = a * 8192 + b; let t = tallies.get(k);
+  if (!t) { t = new Array(ST.length).fill(0); for (let i = a; i < b; i++) t[S[i]]++; tallies.set(k, t); }
+  return t;
+};
 const urgentOf = t => t[2] + t[3] + t[4];
 
 /* ---------- practice run ---------- */
@@ -135,6 +145,7 @@ function startPractice() {
 function stepPractice() {
   const t = practice.t;
   for (let i = 0; i < N; i++) { let s = 0; for (const e of practice.plan[i]) { if (e[0] > t) break; s = e[1]; } S[i] = s; }
+  tallies.clear();
   const h = Math.floor(t / 60), m = Math.floor(t % 60);
   $('#pclock').textContent = `${(h + 11) % 12 + 1}:${p2(m)} ${h < 12 ? 'am' : 'pm'}`;
 }
@@ -236,15 +247,15 @@ function facts(p) {
     el('div', {}, el('dt', {}, '2023 turnout'), el('dd', {}, r ? (a / r * 100).toFixed(1) + '%' : 'Not known')));
 }
 function sharing(p) {
-  if (practice || LIVE && !known().length) return null;
+  if (practice || TEAMED && !known().length) return null;
   const n = known().filter(c => { const i = byCode.get(c).i; return i >= p.a && i < p.b; }).length;
   return [
-    el('h3', {}, LIVE ? 'Keep a copy' : 'Share reports'),
-    el('p', {}, LIVE ? 'Save the team’s reports as a spreadsheet file.' : 'Reports stay on this device until you send them. Anyone who opens your link can add them to their own screen.'),
+    el('h3', {}, TEAMED ? 'Keep a copy' : 'Share reports'),
+    el('p', {}, TEAMED ? 'Save the team’s reports as a spreadsheet file.' : 'Reports stay on this device until you send them. Anyone who opens your link can add them to their own screen.'),
     el('div', { class: 'acts' },
-      !LIVE && n > 0 && el('button', { type: 'button', class: 'btn go', onclick: () => share(p) }, `Send ${many(n, 'report')}`),
+      !TEAMED && n > 0 && el('button', { type: 'button', class: 'btn go', onclick: () => share(p) }, `Send ${many(n, 'report')}`),
       n > 0 && el('button', { type: 'button', class: 'btn', onclick: () => saveFile(p) }, 'Save as a file'),
-      !LIVE && el('button', { type: 'button', class: 'btn', onclick: openFile }, 'Add from a file'))
+      !TEAMED && el('button', { type: 'button', class: 'btn', onclick: openFile }, 'Add from a file'))
   ];
 }
 const SOURCES = () => el('p', { class: 'fine' }, 'This is an independent monitoring tool, not an INEC website, and reports here are not official results. Unit names, registered voters and turnout are from INEC’s 2023 records, as collected by volunteers. Election dates are from INEC’s revised timetable of February 2026.');
@@ -264,14 +275,15 @@ function unitPanel(u) {
     !practice && !canMark() ? el('p', {}, daysOff(day) > 0 ? 'Reports for this election open after the other one is finished.' : 'This election is over, so no new reports can be added.') : practice ? el('p', {}, 'Practice says: ', el('b', {}, ST[S[u.i]].n), '. End the practice run to make a real report.') : [
       el('div', { class: 'mark' }, [1, 2, 3, 4, 5, 6].map(s => el('button', { type: 'button', 'data-k': 'm' + s, 'aria-pressed': String(r?.s === s), onclick: () => {
         const c = code(u), old = R[c] && { ...R[c] }; mark(u, s, $('#note')?.value);
-        toast(LIVE ? 'Now send it to the team' : `Saved: ${ST[s].n}`, 'Undo', () => { if (old) R[c] = old; else delete R[c]; save(); paint(); render(); });
+        if (direct() && pin()) return send(c);
+        toast(TEAMED ? 'Now send it to the team' : `Saved: ${ST[s].n}`, 'Undo', () => { if (old) R[c] = old; else delete R[c]; save(); paint(); render(); });
       } }, dot(s), ST[s].n))),
       r && el('p', { class: 'fine' }, `Reported ${clock(r.t)}`),
-      LIVE && r && el('div', { id: 'send' }, sendBox(u, r)),
+      TEAMED && r && el('div', { id: 'send' }, sendBox(u, r)),
       el('label', { for: 'note', style: 'display:block;margin-top:16px;font-weight:600' }, 'Note'),
-      el('textarea', { id: 'note', maxlength: 140, 'data-k': 'note', placeholder: 'For example: BVAS stopped at 10:20, waiting for a replacement', oninput: e => { const c = code(u), v = mine(c); if (!v) return; R[c] = { s: v.s, t: nowMin(), n: e.target.value.trim().slice(0, 140) }; save(); if (LIVE) $('#send').replaceChildren(sendBox(u, R[c])); } }, r?.n || ''),
+      el('textarea', { id: 'note', maxlength: 140, 'data-k': 'note', placeholder: 'For example: BVAS stopped at 10:20, waiting for a replacement', oninput: e => { const c = code(u), v = mine(c); if (!v) return; R[c] = { s: v.s, t: nowMin(), n: e.target.value.trim().slice(0, 140) }; save(); if (TEAMED) $('#send').replaceChildren(...[sendBox(u, R[c])].flat().filter(Boolean)); } }, r?.n || ''),
       el('p', { class: 'fine' }, r ? 'Leave out people’s names and phone numbers. Notes travel with shared reports.' : 'The note is saved when you choose what is happening above. Leave out people’s names and phone numbers.'),
-      R[code(u)] && el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: () => { const c = code(u), old = R[c]; mark(u, 0); toast('Report removed', 'Undo', () => { R[c] = old; save(); paint(); render(); }); } }, LIVE ? 'Remove from this device' : 'Remove this report'))
+      R[code(u)] && el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: () => { const c = code(u), old = R[c]; mark(u, 0); toast('Report removed', 'Undo', () => { R[c] = old; save(); paint(); render(); }); } }, TEAMED ? 'Remove from this device' : 'Remove this report'))
     ],
     el('div', { class: 'acts' }, nx != null && el('button', { type: 'button', class: 'btn go', 'data-k': 'next', onclick: () => go({ u: nx }) }, 'Next unit with no report'), el('button', { type: 'button', class: 'btn', onclick: () => go({ w: w.i }) }, 'Back to the ward'))
   ];
@@ -288,31 +300,81 @@ function formLink(u, r) {
     return url.href;
   } catch (e) { return null; }
 }
-const waited = r => r.o && heard && heard / 60000 - r.o >= 3;
+const waited = r => r.bad || r.o && slowOK && heard / 60000 - r.o >= 4;
+const direct = () => !!FAST && fastOK;
+const PIN = 'ogun-watch:pin'; let pinNow = '';
+const pin = () => { try { return localStorage.getItem(PIN) || pinNow; } catch (e) { return pinNow; } };
+const setPin = v => { pinNow = v; try { v ? localStorage.setItem(PIN, v) : localStorage.removeItem(PIN); } catch (e) { /* kept for this visit only */ } };
+const sending = new Set();
 function sendBox(u, r) {
   const c = code(u), a = R[c], href = formLink(u, r);
-  if (!a) return el('p', { class: 'fine' }, 'The team has this report. Everyone can see it.');
+  if (!a) return [el('p', { class: 'fine' }, 'The team has this report. Everyone can see it.'), direct() && pin() && el('p', { class: 'fine' }, 'Your next reports go out as soon as you tap. ', el('button', { type: 'button', class: 'link', onclick: () => { setPin(''); render(); } }, 'Forget the PIN on this phone'))];
+  if (sending.has(c)) return el('p', { class: 'note', role: 'status' }, 'Sending to everyone.');
+  const spare = href && el('a', { class: direct() ? 'btn' : 'btn go', href, target: '_blank', rel: 'noopener', onclick: () => { if (R[c]) { R[c].o = nowMin(); save(); setTimeout(() => render(true), 500); } } }, direct() || a.q ? 'Use the Google form' : a.o ? 'Send it again' : 'Send to everyone');
+  if (direct()) {
+    const submit = e => { e.preventDefault(); const f = $('#pin'); if (f) { const v = f.value.trim(); if (!v) return f.focus(); setPin(v); } send(c); };
+    return el('form', { class: 'note', onsubmit: submit },
+      el('p', { role: 'status' }, a.bad ? 'Wrong PIN. This report was not accepted. Only you can see it.' : a.q ? 'The network failed. It will send by itself when the network is back.' : 'Not sent yet. Only you can see this report.'),
+      !pin() && el('label', { for: 'pin' }, 'Team PIN'), !pin() && el('input', { id: 'pin', 'data-k': 'pin', inputmode: 'numeric', autocomplete: 'off', maxlength: 12 }),
+      el('div', { class: 'acts' }, el('button', { type: 'submit', class: 'btn go', 'data-k': 'go' }, 'Send to everyone'), a.q && spare));
+  }
   const say = waited(a) ? 'This report was not accepted. Either the PIN was wrong or the form was not submitted. Only you can see it.'
-    : a.o ? 'Checking that the team received it. This takes about two minutes.' : 'Not sent yet. Only you can see this report.';
-  return el('div', { class: 'note' }, el('p', {}, say),
-    href ? el('div', { class: 'acts' }, el('a', { class: 'btn go', href, target: '_blank', rel: 'noopener', onclick: () => { if (R[c]) { R[c].o = nowMin(); save(); setTimeout(() => render(true), 500); } } }, a.o ? 'Send it again' : 'Send to everyone')) : el('p', {}, 'The team form is not reachable yet.'));
+    : a.o ? 'Checking that the team received it. This can take a few minutes.' : a.q ? 'Waiting for the network. It will send by itself when the network is back.' : 'Not sent yet. Only you can see this report.';
+  return el('div', { class: 'note' }, el('p', {}, say), spare ? el('div', { class: 'acts' }, spare) : !a.q && el('p', {}, 'The team cannot be reached yet.'));
 }
+/* Straight to the server. The same report sent twice is kept once. */
+async function send(c) {
+  const a = R[c]; if (!a || !pin() || sending.has(c)) return;
+  const again = () => render(document.activeElement?.id !== 'pin');
+  a.k ||= Array.from(crypto.getRandomValues(new Uint8Array(8)), x => x.toString(16).padStart(2, '0')).join('');
+  a.q = true; a.bad = false; save(); sending.add(c); again();
+  let j = null;
+  try {
+    const r = await fetch(FAST + '/?ogun-watch=report', { method: 'POST', body: JSON.stringify({ pin: pin(), code: c, s: a.s, t: a.t, n: a.n, k: a.k }), signal: AbortSignal.timeout(15000) });
+    j = await r.json();
+  } catch (e) { /* it stays in the queue */ }
+  sending.delete(c);
+  if (j?.ok) {
+    if (/^[0-9a-f]{32}$/.test(j.pass || '')) setPin(j.pass);     // kept instead of the PIN
+    if (R[c] === a) delete R[c];
+    if (!(fast[c]?.t > j.t)) fast[c] = { s: a.s, t: j.t, n: a.n };
+    save(); toast('Sent. Everyone can see it now.'); gather(true);
+  } else if (j?.error) {
+    const why = { pin: 'Wrong PIN. The report was not accepted.', old: 'This report is too old to send. Tap what is happening now.', setup: 'The coordinator has not set the PIN yet.', wait: 'Too many wrong PINs from this network. Try again in 10 minutes.', form: 'This report could not be read. Tap what is happening now.' }[j.error];
+    if (why) { a.q = false; toast(why); }
+    if (j.error === 'pin') { a.bad = true; setPin(''); }
+    save();
+  }
+  again();
+}
+setInterval(() => { if (FAST && !practice && pin()) for (const c of Object.keys(R).filter(c => R[c].q).slice(0, 4)) send(c); }, 8000);
 /* Reports on this device that the shared list has not accepted. */
 function waiting() {
-  const list = LIVE && !practice ? Object.keys(R) : []; if (!list.length) return null;
+  const list = TEAMED && !practice ? Object.keys(R) : []; if (!list.length) return null;
   return [el('h3', {}, 'Not accepted yet, only on this device'),
-    el('ul', { class: 'rows' }, list.slice(0, 20).map(c => { const u = byCode.get(c), v = R[c]; return el('li', {}, el('button', { type: 'button', onclick: () => go({ u: u.i }) }, el('span', { class: 'n' }, u.name, el('br'), el('small', {}, short(v.s))), el('small', { class: 'r' }, waited(v) ? 'Not accepted' : v.o ? 'Checking' : 'Not sent'))); })),
+    el('ul', { class: 'rows' }, list.slice(0, 20).map(c => { const u = byCode.get(c), v = R[c]; return el('li', {}, el('button', { type: 'button', onclick: () => go({ u: u.i }) }, el('span', { class: 'n' }, u.name, el('br'), el('small', {}, short(v.s))), el('small', { class: 'r' }, waited(v) ? 'Not accepted' : v.q ? 'Waiting for network' : v.o ? 'Checking' : 'Not sent'))); })),
     el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: () => { const old = R; R = {}; save(); paint(); render(); toast('Removed from this device', 'Undo', () => { R = old; save(); paint(); render(); }); } }, 'Remove them'))];
 }
 function liveLine() {
-  if (!LIVE && CFG.live) return el('p', { class: 'note' }, 'The web app address in config.js is not right. It must start with https://script.google.com/ and end with /exec');
-  if (!LIVE || practice) return null;
-  const when = heard ? new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', hour: 'numeric', minute: '2-digit' }).format(heard) : '';
-  return el('p', { class: 'fine', role: 'status' }, deaf ? `Shared reports cannot be reached. ${when ? 'Last read at ' + when + '.' : ''} Trying again.` : !heard ? 'Reading shared reports.' : `Shared reports last read at ${when}.` + (testing() ? ' These are today’s test reports. They clear by themselves at midnight.' : ''));
+  if (CFG.live && !LIVE) return el('p', { class: 'note' }, 'The web app address in config.js is not right. It must start with https://script.google.com/ and end with /exec');
+  if (!TEAMED || practice) return null;
+  return el('p', { class: 'fine', id: 'live' }, liveText());
+}
+function liveText() {
+  const when = heard ? new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(heard) : '';
+  return deaf ? `Shared reports cannot be reached. ${when ? 'Last read at ' + when + '.' : ''} Trying again.` : !heard ? 'Reading shared reports.' : `Live. Last checked at ${when}.` + (testing() ? ' These are today’s test reports. They clear by themselves at midnight.' : '');
+}
+/* The newest reports first, so a control room sees each one as it lands. */
+function newestList(p) {
+  if (!TEAMED || practice || filter != null) return null;
+  const list = Object.entries(TEAM).map(([c, r]) => [byCode.get(c), r]).filter(([u]) => u.i >= p.a && u.i < p.b).sort((a, b) => b[1].t - a[1].t).slice(0, 6);
+  if (!list.length) return null;
+  const hm = new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', hour: 'numeric', minute: '2-digit' });
+  return [el('h3', {}, 'Latest reports'), el('ul', { class: 'rows' }, list.map(([u, r]) => unitRow(u, `${hm.format(r.t * 60000)}, ${whereIs(u)}${r.n ? '. ' + r.n : ''}`)))];
 }
 function render(tick) {
   const P = $('#panel'), act = document.activeElement;
-  if (tick && P.contains(act) && /TEXTAREA|SELECT/.test(act.tagName)) return;
+  if (tick && P.contains(act) && /TEXTAREA|SELECT|INPUT/.test(act.tagName)) return;
   const k = P.contains(act) && act.dataset.k, y = P.scrollTop;
   let kids;
   if (at.u != null) kids = unitPanel(U[at.u]);
@@ -321,11 +383,11 @@ function render(tick) {
     kids = [overview(w, w.name + ' ward', L[w.l].name + ' Local Government'), w.approx && el('p', { class: 'fine' }, 'The place of this ward on the map is approximate.'), facts(w), filter == null && [el('h3', {}, 'Polling units'), el('ul', { class: 'rows' }, U.slice(w.a, w.b).map(u => unitRow(u)))], sharing(w)];
   } else if (at.l != null) {
     const l = L[at.l];
-    kids = [overview(l, l.name, [l.alias && 'Also called ' + l.alias + '.', l.zone + ' senatorial district'].filter(Boolean).join(' ')), facts(l), attention(l), groupRows(l.wards, 'w'), sharing(l)];
+    kids = [overview(l, l.name, [l.alias && 'Also called ' + l.alias + '.', l.zone + ' senatorial district'].filter(Boolean).join(' ')), newestList(l), attention(l), facts(l), groupRows(l.wards, 'w'), sharing(l)];
   } else {
     kids = [overview(STATE, 'Ogun State', `${L.length} local governments, ${W.length} wards`),
-      !practice && !known().length && !(LIVE && Object.keys(R).length) && el('div', { class: 'note' }, el('p', {}, 'Open any polling unit and tap what is happening there. To see how election day will look, start a practice run.'), el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: startPractice }, 'Start a practice run'))),
-      waiting(), facts(STATE), groupRows(L, 'l'), attention(STATE), sharing(STATE),
+      !practice && !known().length && !(TEAMED && Object.keys(R).length) && el('div', { class: 'note' }, el('p', {}, 'Open any polling unit and tap what is happening there. To see how election day will look, start a practice run.'), el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: startPractice }, 'Start a practice run'))),
+      waiting(), newestList(STATE), attention(STATE), groupRows(L, 'l'), facts(STATE), sharing(STATE),
       !practice && known().length > 0 && el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', onclick: startPractice }, 'Start a practice run')), SOURCES()];
   }
   P.replaceChildren(...[kids].flat(9).filter(x => x != null && x !== false));
@@ -345,7 +407,7 @@ function crumbs() {
 
 /* ---------- moving picture ---------- */
 const cv = $('#c'), g = cv.getContext('2d');
-let cw = 1, ch = 1, dpr = 1, paused = false, mix = 1, mixTo = 1, born = 0, hover = null;
+let cw = 1, ch = 1, dpr = 1, sharp = 2, paused = false, mix = 1, mixTo = 1, born = 0, hover = null;
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const y0 = new Float32Array(N), y1 = new Float32Array(N), y2 = new Float32Array(N), t0 = new Float32Array(N), t1 = new Float32Array(N), t2 = new Float32Array(N);
 const phase = new Float32Array(N), pace = new Float32Array(N), sx = new Float32Array(N), sy = new Float32Array(N);
@@ -401,7 +463,7 @@ function relayout() {
 }
 function resize() {
   const r = $('#stage').getBoundingClientRect(); if (!r.width) return;
-  cw = r.width; ch = r.height; dpr = Math.min(2, devicePixelRatio || 1);
+  cw = r.width; ch = r.height; dpr = Math.min(sharp, devicePixelRatio || 1);
   cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
   relayout(); draw();
 }
@@ -486,6 +548,11 @@ function draw() {
   g.strokeStyle = ST[4].c; g.lineWidth = 1.5;
   for (let j = 0; j < pulses.length; j += 3) { const f = calm ? .5 : (time * .7 + pulses[j + 2]) % 1; g.globalAlpha = 1 - f; g.beginPath(); g.arc(pulses[j], pulses[j + 1], rad + 2 + f * 13, 0, 6.283); g.stroke(); }
 
+  for (const [i, t] of flash) {                 // a ring where a new report just landed
+    const f = Math.max(0, now - t) / 2600; if (f >= 1) { flash.delete(i); continue; }
+    if (i < lo || i >= hi) continue;
+    g.globalAlpha = 1 - f; g.strokeStyle = ST[S[i]].c; g.lineWidth = 2; g.beginPath(); g.arc(sx[i], sy[i], rad + 3 + f * 22, 0, 6.283); g.stroke();
+  }
   if (fa > .01) gates(fa);
   if (ma > .01) names(ma, X, Y);
   g.globalAlpha = 1;
@@ -528,16 +595,26 @@ function names(a, X, Y) {
   }
   g.textAlign = 'left';
 }
-let last = 0;
+let last = 0, rest = 0, cost = 0, drawn = 0, onScreen = true;
+new IntersectionObserver(e => { onScreen = e[e.length - 1].isIntersecting; }).observe($('#stage'));
+/* A slow phone gets a plainer picture and fewer frames, so taps and reports always come first. */
+function tune(ms) {
+  cost += ms; if (++drawn < 20) return;
+  const avg = cost / drawn; cost = drawn = 0;
+  if (avg > 9 && sharp > 1) { sharp = 1; resize(); }
+  else if (avg > 9) rest = Math.min(100, Math.max(rest, avg * 4));
+}
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(.05, (now - last) / 1000); last = now; if (!cam) return;
+  if (!cam || !onScreen || document.hidden) { last = now; return; }
+  if (now - last < rest - 3) return;
+  const dt = Math.min(.12, (now - last) / 1000); last = now;
   const calm = still.matches, e = calm ? 1 : 1 - Math.exp(-dt * 6);
   if (mix !== mixTo) mix = calm ? mixTo : mixTo > mix ? Math.min(mixTo, mix + dt / 1.5) : Math.max(mixTo, mix - dt / 1.5);
   for (const k in cam) cam[k] += (camTo[k] - cam[k]) * e;
-  for (let i = 0; i < N; i++) { y0[i] += (t0[i] - y0[i]) * e; y1[i] += (t1[i] - y1[i]) * e; y2[i] += (t2[i] - y2[i]) * e; }
+  if (now - born < 2500) for (let i = 0; i < N; i++) { y0[i] += (t0[i] - y0[i]) * e; y1[i] += (t1[i] - y1[i]) * e; y2[i] += (t2[i] - y2[i]) * e; }
   if (!paused && !calm) time += dt;
-  draw();
+  const a = performance.now(); draw(); tune(performance.now() - a);
 }
 
 /* ---------- pointing ---------- */
@@ -587,7 +664,7 @@ $('#tour').onclick = () => {
   $('#tour').textContent = 'Stop the tour'; tour = setInterval(step, 6000); step();
 };
 $('#day').append(...DAYS.map(d => el('option', { value: d.id, selected: d === day }, d.n)));
-function setDay(d) { day = d; $('#day').value = d.id; R = read(d); TEAM = {}; heard = 0; count(); paint(); render(); listen(); }
+function setDay(d) { day = d; $('#day').value = d.id; R = read(d); forget(); count(); render(); listen(); }
 $('#day').onchange = e => setDay(DAYS.find(d => d.id === e.target.value));
 function count() { const n = Math.round((Date.parse(day.date) - Date.parse(lagosDate())) / 864e5); $('#count').textContent = n > 1 ? `${n} days to go` : n === 1 ? 'Tomorrow' : n === 0 ? 'Today' : n === -1 ? 'Yesterday' : `${-n} days ago`; }
 let today = lagosDate();
@@ -645,7 +722,7 @@ async function share(p) {
 }
 async function openLink() {
   const s = location.hash.slice(3); history.replaceState(null, '', '#/');
-  if (LIVE) return toast('Reports now come only through the team form, so this link was not added.');
+  if (TEAMED) return toast('Reports now come only through the team form, so this link was not added.');
   try {
     const got = await unpack(s);
     ask(`Add ${many(got.rows.length, 'report')}?`, [`Someone shared these for ${got.day.n}. If you already have a newer report for a unit, yours is kept.`, 'Only add reports from people you trust. They have not been checked.'], ['Add them', () => { if (practice) endPractice(); if (day !== got.day) setDay(got.day); const n = merge(got.rows); toast(n ? `${many(n, 'report')} added` : 'You already have these reports'); }, true], ['Do not add', null]);
@@ -691,26 +768,88 @@ function openFile() {
   };
   f.click();
 }
-/* The team form's reports. Before election day it reads today's, so the team can test. */
-let asked = 0;
-async function listen() {
-  if (!LIVE) return;
-  if (!span(day)) { asked++; TEAM = {}; heard = Date.now(); deaf = false; paint(); return render(true); }
-  const me = ++asked, d = testing() ? lagosDate() : day.date;
-  try {
-    const r = await fetch(`${LIVE}?day=${d}`, { signal: AbortSignal.timeout(25000) }); if (!r.ok) throw new Error(r.status);
-    const j = await r.json(); if (me !== asked) return;
-    if (!Array.isArray(j.rows)) throw new Error(j.error);
-    const got = {}, max = nowMin() + 10;
-    for (const [c, s, t, n] of j.rows) { const v = { s, t, n: String(n || '').slice(0, 140) }; if (byCode.has(c) && valid(v) && t <= max) got[c] = v; }
-    const fresh = Object.keys(got).filter(c => !TEAM[c] || TEAM[c].t < got[c].t).length, first = !heard;
-    let done = 0; for (const c in R) if (got[c] && got[c].t >= R[c].t) { delete R[c]; done++; }
-    if (done) save();
-    TEAM = got; form = String(j.form || ''); heard = Date.now(); deaf = false;
-    if (fresh && !first && !practice) toast(`${many(fresh, 'new report')} from the team`);
-  } catch (e) { if (me !== asked) return; deaf = true; }
-  paint(); render(true);
+/* ---------- hearing from the team ---------- */
+const wanted = () => testing() ? lagosDate() : day.date;
+const clean = (s, t, n) => ({ s, t, n: String(n || '').slice(0, 140) });
+const flash = new Map();                       // unit -> when its new report landed
+let lateNow = 0;
+function gather(good) {
+  const max = nowMin() + 10, was = TEAM, next = {}, first = !heard, fresh = []; let changed = false, arrived = false;
+  for (const src of [slow, fast]) for (const c in src) { const v = src[c]; if (byCode.has(c) && valid(v) && v.t <= max && (!next[c] || v.t >= next[c].t)) next[c] = v; }
+  for (const c in next) { const o = was[c], v = next[c]; if (!o || o.s !== v.s || o.t !== v.t || o.n !== v.n) { changed = true; if (!o || o.s !== v.s) fresh.push(c); } }
+  for (const c in was) if (!next[c]) changed = true;
+  // Times are whole minutes, so a second report in the same minute must not be taken for the first. A queued one leaves only when the server answers.
+  for (const c in R) {
+    const a = R[c], b = next[c]; if (!b || a.q || sending.has(c)) continue;
+    if (b.t > a.t || (b.t === a.t && (a.o || (b.s === a.s && b.n === a.n)))) { delete R[c]; arrived = true; }
+  }
+  if (arrived) save();
+  const wasDeaf = deaf;
+  TEAM = next; deaf = !fastOK && !slowOK && (!LIVE || slowTried); if (good) heard = Date.now();
+  if (changed) {
+    paint();
+    if (!first && !practice) {
+      const now = performance.now(); fresh.slice(0, 200).forEach(c => flash.set(byCode.get(c).i, now));
+      const bad = fresh.find(c => next[c].s === 4); if (bad) toast(`Trouble at ${byCode.get(bad).name}`, 'Open', () => go({ u: byCode.get(bad).i }));
+    }
+  }
+  const late = Object.keys(R).filter(c => waited(R[c])).length, turned = late !== lateNow; lateNow = late;
+  if (changed || arrived || first || turned || wasDeaf !== deaf) render(true);
+  const l = $('#live'); if (l) l.textContent = liveText();
 }
+function forget() { fast = {}; slow = {}; TEAM = {}; seq = -1; heard = 0; turn++; flash.clear(); paint(); }
+
+/* Our server: a small file with the latest changes, and the full list only when this screen is behind. */
+let turn = 0, reads = 0, fastEvery = 5, misses = 0, fastTimer = 0;
+const FILES = FAST + '/wp-content/uploads/ogun-watch/';
+async function grab(name) { const r = await fetch(FILES + name, { cache: 'no-cache', signal: AbortSignal.timeout(12000) }); if (!r.ok) throw new Error(r.status); return r.json(); }
+async function readFast() {
+  clearTimeout(fastTimer); if (!FAST) return;
+  const me = ++reads, at0 = turn, d = wanted(), stale = () => at0 !== turn || me !== reads;
+  const whole = async v => { const f = await grab(`full-${d}.json?v=${v}`); if (stale()) return false; fast = {}; f.r.forEach(([c, s, t, n]) => { fast[c] = clean(s, t, n); }); seq = f.q; return true; };
+  try {
+    if (span(day)) {
+      const j = await grab('latest.json'); if (stale()) return;
+      if (!Array.isArray(j.r)) throw new Error('shape');
+      fastEvery = Math.max(3, Math.min(60, +j.every || 5));
+      if (j.d === d) {
+        if ((seq < 0 ? j.p > 0 : seq < j.p || seq > j.q) && !await whole(j.f)) return;
+        for (const [q, c, s, t, n] of j.r) if (q > seq) { if (s) fast[c] = clean(s, t, n); else delete fast[c]; }
+        seq = j.q;
+      } else if (daysOff(day) < -1) { if (seq < 0 && !await whole(0)) return; }
+      else { fast = {}; seq = -1; }              // nobody has reported today yet
+    }
+    fastOK = true; misses = 0;
+  } catch (e) {
+    if (stale()) return;
+    if (++misses > 2 || !heard) { if (fastOK) slowDue = Math.min(slowDue, Date.now() + Math.random() * 5000); fastOK = false; }
+  }
+  gather(!misses);
+  fastTimer = setTimeout(beat, Math.min(20, fastEvery * (misses ? 2 ** Math.min(misses, 4) : 1)) * 1000 * (.9 + Math.random() * .2));
+}
+const beat = () => { fastTimer = 0; if (!document.hidden) readFast(); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { readFast(); if (slowDue && Date.now() >= slowDue) readSlow(); } });
+addEventListener('online', readFast);
+
+/* The Google form and sheet. Google answers only 30 readers at the same moment, so it is read rarely while our server works. */
+let slowDue = 0;
+async function readSlow() {
+  if (!LIVE) return;
+  slowDue = Date.now() + (fastOK ? 180 : Math.max(30, +CFG.every || 30)) * 1000 * (.85 + Math.random() * .3);
+  const at0 = turn;
+  try {
+    if (span(day)) {
+      const r = await fetch(`${LIVE}?day=${wanted()}`, { signal: AbortSignal.timeout(25000) }); if (!r.ok) throw new Error(r.status);
+      const j = await r.json(); if (at0 !== turn) return;
+      if (!Array.isArray(j.rows)) throw new Error(j.error);
+      slow = {}; for (const [c, s, t, n] of j.rows) slow[c] = clean(s, t, n);
+      form = String(j.form || '');
+    }
+    slowOK = true;
+  } catch (e) { if (at0 !== turn) return; slowOK = false; }
+  slowTried = true; gather(slowOK);
+}
+async function listen() { await readFast(); if (fastOK) slowDue = Date.now() + 1500 + Math.random() * 15000; else readSlow(); }
 
 /* ---------- start ---------- */
 R = read(day); count(); paint();
@@ -719,9 +858,7 @@ if (linked) { render(); openLink(); } else fromHash();
 addEventListener('storage', e => { if (e.key === key(day)) { R = read(day); paint(); render(); } });
 if (!linked && at.l == null && !still.matches) { mix = mixTo = 0; setTimeout(() => { if (view === 'flow') mixTo = 1; }, 1800); }
 requestAnimationFrame(frame);
-if (LIVE) {
-  listen(); const gap = Math.max(30, +CFG.every || 60) * 1000; let due = Date.now() + gap;
-  setInterval(() => { if (!document.hidden && Date.now() >= due) { due = Date.now() + gap * (.9 + Math.random() * .2); listen(); } }, 2000);
-}
+listen();
+setInterval(() => { if (!document.hidden && slowDue && Date.now() >= slowDue) readSlow(); }, 2000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
